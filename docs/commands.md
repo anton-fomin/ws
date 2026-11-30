@@ -10,6 +10,7 @@
 | `ws list` | branch directories and their repos (alias `ls`) |
 | `ws path <branch> [repo]` | print a path |
 | `ws rm <branch> [--force]` | remove the worktrees where git has the branch checked out (falling back to the branch's own directory) and close the session; fails if there is none |
+| `ws pull [branch] [--all]` | `git pull` in every worktree of the branch directory you are in, the one named, or all of them; refuses if any has uncommitted changes |
 | `ws run <task>` | run a task in every repo that has it, side by side (alias `r`) |
 | `ws run @repo:task` | …in that one repo only; `ws run` alone lists the tasks |
 | `ws status` | where am I |
@@ -19,6 +20,22 @@
 Global flags: `--dry-run` prints the git/tmux/herdr commands instead of running
 the mutating ones, `--mux <backend>` overrides the multiplexer, `-v` echoes
 every command.
+
+`ws pull` runs a plain `git pull` in each worktree, so whether it merges,
+rebases or only fast-forwards is your `pull.*` git configuration. It checks
+every worktree it is about to pull first, and a single one with uncommitted
+changes stops it before anything is pulled — with `--all`, across every
+branch directory. Outside a branch directory and without a branch named, it
+asks for one in the picker (or, with no terminal, names the choices and
+fails). Detached worktrees and branches with no upstream, such as a new
+branch not pushed yet, are skipped; a pull that fails does not stop the
+others but fails the command.
+
+```sh
+ws pull                     # the branch directory you are in
+ws pull feature/x           # that branch, from anywhere in the workspace
+ws pull --all               # every branch directory
+```
 
 `ws switch --from <ref>` says where a branch that does not exist yet starts,
 overriding the configured `base_branch` for that one call:

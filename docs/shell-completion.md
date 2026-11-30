@@ -59,7 +59,7 @@ It is the same trick cobra plays, and about the only one available: the limit
 is bash's, not the completion library's.
 
 **Branch arguments** are completed by asking `ws`, rather than with file
-names. `ws rm` and `ws path` name a worktree that exists, described by the
+names. `ws rm`, `ws path` and `ws pull` name a worktree that exists, described by the
 directory `ws rm` would delete and the repositories inside it:
 
 ```

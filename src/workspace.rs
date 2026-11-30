@@ -839,6 +839,66 @@ pub fn remove(ws: &Workspace, runner: &Runner, branch: &str, force: bool) -> Res
     })
 }
 
+/// `git pull` in every worktree of the branch directories given.
+///
+/// Every worktree is checked first, and a single one with uncommitted changes
+/// stops the pull before anything is touched — a pull that merged into half
+/// the branch directories would be harder to undo than one that never ran.
+/// A detached worktree or one with no upstream has nothing to pull and is
+/// skipped; a pull that fails does not stop the others, but fails the call.
+pub fn pull(ws: &Workspace, runner: &Runner, entries: &[BranchStatus]) -> Result<()> {
+    let base = ws.worktree_root();
+    let own = ws.logs_in_worktree();
+    // One branch directory names its repositories; several name the branch too.
+    let label = |entry: &BranchStatus, repo: &RepoStatus| {
+        if entries.len() == 1 {
+            return repo.name.clone();
+        }
+        let branch = entry
+            .branch
+            .clone()
+            .unwrap_or_else(|| entry.dir_name(&base));
+        format!("{branch}: {}", repo.name)
+    };
+
+    let dirty: Vec<String> = entries
+        .iter()
+        .flat_map(|entry| entry.repos.iter().map(move |repo| (entry, repo)))
+        .filter(|(_, repo)| git::is_dirty(runner, &repo.path, own.as_deref()))
+        .map(|(entry, repo)| label(entry, repo))
+        .collect();
+    if !dirty.is_empty() {
+        bail!(
+            "uncommitted changes in {} — commit or stash them first; nothing was pulled",
+            dirty.join(", ")
+        );
+    }
+
+    let mut failed = Vec::new();
+    for entry in entries {
+        for repo in &entry.repos {
+            let name = label(entry, repo);
+            if repo.branch.is_none() {
+                eprintln!("skipping {name}: detached HEAD");
+                continue;
+            }
+            if git::upstream(runner, &repo.path).is_none() {
+                eprintln!("skipping {name}: no upstream branch");
+                continue;
+            }
+            eprintln!("pulling {name}");
+            if let Err(e) = git::pull(runner, &repo.path) {
+                eprintln!("error: {e:#}");
+                failed.push(name);
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!("pull failed in {}", failed.join(", "));
+    }
+    Ok(())
+}
+
 /// Remove `from` and its parents while they are empty, stopping at `until`.
 fn remove_empty_dirs(from: &Path, until: &Path) {
     let mut current = from.to_path_buf();

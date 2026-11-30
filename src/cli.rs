@@ -127,6 +127,17 @@ pub enum Command {
         force: bool,
     },
 
+    /// Pull the upstream into the worktrees of a branch, if none has uncommitted changes.
+    Pull {
+        /// Branch to pull; defaults to the branch directory you are in, and
+        /// is asked for outside one.
+        #[arg(conflicts_with = "all")]
+        branch: Option<String>,
+        /// Pull every branch that has worktrees.
+        #[arg(short, long)]
+        all: bool,
+    },
+
     /// Run a task from the repositories' justfile, Taskfile or package.json.
     #[command(alias = "r")]
     Run {
@@ -233,7 +244,7 @@ pub fn completions(shell: ShellArg, out: &mut dyn std::io::Write) {
 }
 
 /// Subcommands whose branch argument names a worktree that already exists.
-const WORKTREE_ARG: &[&str] = &["rm", "remove", "path"];
+const WORKTREE_ARG: &[&str] = &["rm", "remove", "path", "pull"];
 
 /// Subcommands whose branch argument may also be one that does not exist yet,
 /// and so is completed from every branch of the workspace.
@@ -254,7 +265,9 @@ fn zsh_addendum(script: String) -> String {
             // `ws rm` and `ws path` take a worktree that exists; the optional
             // branch of `ws switch`, written `::branch -- <help>`, may be a
             // new one. Both end in the `_default` action, which is files.
-            if trimmed.starts_with("':branch:") {
+            // `ws pull` has an optional branch too, but only one with
+            // worktrees has anything to pull.
+            if trimmed.starts_with("':branch:") || trimmed.starts_with(ZSH_PULL_BRANCH) {
                 line.replace(":_default'", ":_ws_worktrees'")
             } else if trimmed.starts_with("'::branch ") {
                 line.replace(":_default'", ":_ws_branches'")
@@ -325,6 +338,10 @@ _ws_candidates() {{
     )
 }
 
+/// How clap's zsh script spells the optional branch of `ws pull`, told apart
+/// from that of `ws switch` by its help text.
+const ZSH_PULL_BRANCH: &str = "'::branch -- Branch to pull";
+
 /// Where clap's zsh script starts dispatching: to `_ws` itself when the file
 /// was autoloaded as the completion function, to `compdef` when it was
 /// sourced or `eval`ed.
@@ -334,6 +351,7 @@ const ZSH_DISPATCH: &str = "if [ \"$funcstack[1]\" = \"_ws\" ]; then";
 const FISH_BRANCHES: &str = r#"
 complete -c ws -n "__fish_ws_using_subcommand rm" -f -a "(ws __complete worktrees)"
 complete -c ws -n "__fish_ws_using_subcommand path" -f -a "(ws __complete worktrees)"
+complete -c ws -n "__fish_ws_using_subcommand pull" -f -a "(ws __complete worktrees)"
 complete -c ws -n "__fish_ws_using_subcommand switch" -f -a "(ws __complete branches)"
 complete -c ws -n "__fish_ws_using_subcommand switch" -l from -r -f \
     -a "(ws __complete refs (commandline --current-token))"

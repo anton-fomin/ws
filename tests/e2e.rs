@@ -368,6 +368,116 @@ fn dirty_worktrees_are_protected_from_rm() {
     assert!(!root.join("main").exists());
 }
 
+/// A new commit on `branch` of an origin repository, adding `file`.
+fn commit_upstream(origin: &Path, branch: &str, file: &str) {
+    git(origin, &["checkout", "-q", branch]);
+    fs::write(origin.join(file), "new\n").unwrap();
+    git(origin, &["add", "."]);
+    git(origin, &["commit", "-q", "-m", file]);
+    git(origin, &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn pull_updates_the_branch_directory_you_are_in_or_the_one_named() {
+    let tmp = tempdir();
+    let origins = tmp.path().join("origins");
+    fs::create_dir_all(&origins).unwrap();
+    let api = origin_repo(&origins, "api");
+    let web = origin_repo(&origins, "web");
+
+    let root = tmp.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    write_config(
+        &root,
+        &format!(
+            "repos:\n  - url: \"{}\"\n  - url: \"{}\"\n",
+            api.display(),
+            web.display()
+        ),
+    );
+    ws(&root).args(["switch", "main"]).assert().success();
+    ws(&root)
+        .args(["switch", "feature/JIRA-123"])
+        .assert()
+        .success();
+
+    commit_upstream(&api, "main", "one.txt");
+    commit_upstream(&web, "main", "one.txt");
+    commit_upstream(&api, "feature/JIRA-123", "feature.txt");
+
+    // Outside a branch directory, with no terminal to ask on, the branches
+    // are named instead.
+    fails_with(
+        ws(&root).arg("pull"),
+        "not inside a branch directory — name the branch to pull (feature/JIRA-123, main)",
+    );
+    fails_with(
+        ws(&root).args(["pull", "nothing"]),
+        "nothing has no worktrees",
+    );
+
+    // From inside a repository of the branch directory: all of its repos.
+    ws(&root.join("main/api")).arg("pull").assert().success();
+    assert!(root.join("main/api/one.txt").exists());
+    assert!(root.join("main/web/one.txt").exists());
+    assert!(!root.join("feature-JIRA-123/api/feature.txt").exists());
+
+    // Named from anywhere in the workspace.
+    ws(&root)
+        .args(["pull", "feature/JIRA-123"])
+        .assert()
+        .success();
+    assert!(root.join("feature-JIRA-123/api/feature.txt").exists());
+}
+
+#[test]
+fn pull_refuses_uncommitted_changes_before_pulling_anything() {
+    let tmp = tempdir();
+    let origins = tmp.path().join("origins");
+    fs::create_dir_all(&origins).unwrap();
+    let api = origin_repo(&origins, "api");
+    let web = origin_repo(&origins, "web");
+
+    let root = tmp.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    write_config(
+        &root,
+        &format!(
+            "repos:\n  - url: \"{}\"\n  - url: \"{}\"\n",
+            api.display(),
+            web.display()
+        ),
+    );
+    ws(&root).args(["switch", "main"]).assert().success();
+    ws(&root)
+        .args(["switch", "feature/JIRA-123"])
+        .assert()
+        .success();
+    commit_upstream(&api, "main", "one.txt");
+    commit_upstream(&api, "feature/JIRA-123", "feature.txt");
+
+    fs::write(root.join("feature-JIRA-123/web/wip.txt"), "wip").unwrap();
+
+    // One dirty worktree anywhere stops `--all` before the clean ones move.
+    fails_with(
+        ws(&root).args(["pull", "--all"]),
+        "uncommitted changes in feature/JIRA-123: web",
+    );
+    assert!(!root.join("main/api/one.txt").exists());
+    assert!(!root.join("feature-JIRA-123/api/feature.txt").exists());
+
+    // A branch directory that is clean pulls regardless.
+    ws(&root).args(["pull", "main"]).assert().success();
+    assert!(root.join("main/api/one.txt").exists());
+
+    fs::remove_file(root.join("feature-JIRA-123/web/wip.txt")).unwrap();
+    ws(&root).args(["pull", "--all"]).assert().success();
+    assert!(root.join("feature-JIRA-123/api/feature.txt").exists());
+
+    // `--all` and a branch say different things.
+    ws(&root).args(["pull", "main", "--all"]).assert().failure();
+}
+
 #[test]
 fn a_launcher_task_file_does_not_dirty_a_single_repo_worktree() {
     let tmp = tempdir();
@@ -894,10 +1004,10 @@ fn completion_scripts_are_emitted_for_every_supported_shell() {
             "zsh: {kind}"
         );
     }
-    // Four rewritten actions for the worktrees — `rm`, `path` and the two
-    // spellings of `run --branch` — one each for the branches of `switch`,
-    // the refs of `--from` and the tasks of `run`.
-    assert_eq!(zsh.matches(":_ws_worktrees'").count(), 4, "zsh: {zsh}");
+    // Five rewritten actions for the worktrees — `rm`, `path`, `pull` and the
+    // two spellings of `run --branch` — one each for the branches of
+    // `switch`, the refs of `--from` and the tasks of `run`.
+    assert_eq!(zsh.matches(":_ws_worktrees'").count(), 5, "zsh: {zsh}");
     assert_eq!(zsh.matches(":_ws_branches'").count(), 1, "zsh: {zsh}");
     assert_eq!(zsh.matches(":REF:_ws_refs'").count(), 1, "zsh: {zsh}");
     assert_eq!(zsh.matches(":_ws_tasks'").count(), 1, "zsh: {zsh}");
@@ -922,7 +1032,7 @@ fn completion_scripts_are_emitted_for_every_supported_shell() {
 
     let fish = ws(&root).args(["completions", "fish"]).assert().success();
     let fish = String::from_utf8(fish.get_output().stdout.clone()).unwrap();
-    assert_eq!(fish.matches("ws __complete worktrees").count(), 3);
+    assert_eq!(fish.matches("ws __complete worktrees").count(), 4);
     assert_eq!(fish.matches("ws __complete tasks").count(), 1);
     assert_eq!(fish.matches("ws __complete branches").count(), 1);
     assert_eq!(fish.matches("ws __complete refs").count(), 1);

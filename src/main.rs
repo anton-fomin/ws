@@ -86,6 +86,7 @@ fn run() -> Result<()> {
         Command::List => cmd_list(&runner, &cwd),
         Command::Path { branch, repo } => cmd_path(&cwd, &branch, repo.as_deref()),
         Command::Rm { branch, force: f } => cmd_rm(&runner, force, &cwd, &branch, f),
+        Command::Pull { branch, all } => cmd_pull(&runner, &cwd, branch.as_deref(), all),
         Command::Run {
             targets,
             branch,
@@ -607,6 +608,78 @@ fn cmd_rm(
     }
     eprintln!("removed {}", removed.branch_dir.display());
     Ok(())
+}
+
+/// `ws pull`: the branch directory named, the one you are in, every one
+/// with `--all` — or, outside any, the one chosen in the picker.
+fn cmd_pull(runner: &Runner, cwd: &Path, branch: Option<&str>, all: bool) -> Result<()> {
+    let ws = Workspace::discover(cwd)?;
+    // A worktree git still records at a path that is gone has nothing to pull.
+    let entries: Vec<_> = workspace::list(&ws, runner, false)?
+        .into_iter()
+        .filter(|e| e.dir.is_dir())
+        .collect();
+    if entries.is_empty() {
+        bail!(
+            "no worktrees yet — try `ws switch {}`",
+            ws.config.default_branch
+        );
+    }
+    let base = ws.worktree_root();
+    let named = |branch: &str| {
+        entries
+            .iter()
+            .find(|e| e.branch.as_deref() == Some(branch) || e.dir_name(&base) == branch)
+            .cloned()
+            .with_context(|| format!("{branch} has no worktrees — `ws switch {branch}` first"))
+    };
+
+    let targets = if all {
+        entries.clone()
+    } else if let Some(branch) = branch {
+        vec![named(branch)?]
+    } else {
+        let here = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        match entries.iter().find(|e| here.starts_with(&e.dir)) {
+            Some(entry) => vec![entry.clone()],
+            None => match ask_branch(&ws, &entries)? {
+                Some(branch) => vec![named(&branch)?],
+                None => return Ok(()),
+            },
+        }
+    };
+    workspace::pull(&ws, runner, &targets)
+}
+
+/// The branch to pull, asked for in the picker — or, with no terminal or no
+/// picker to ask in, an error that names the choices.
+fn ask_branch(ws: &Workspace, entries: &[workspace::BranchStatus]) -> Result<Option<String>> {
+    use std::io::IsTerminal;
+    let branches: Vec<String> = entries.iter().filter_map(|e| e.branch.clone()).collect();
+    let picker = Picker::new(
+        exec::launcher_from_env("WS_PICKER_CMD").unwrap_or_else(|| ws.config.ui.picker_cmd.clone()),
+        ws.config.ui.picker,
+        ws.config.ui.popup.clone(),
+    );
+    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if !interactive || picker.resolve(false) == PickerMode::None {
+        bail!(
+            "not inside a branch directory — name the branch to pull ({}) or pass --all",
+            branches.join(", ")
+        );
+    }
+    let candidates: Vec<Candidate> = branches
+        .into_iter()
+        .map(|branch| Candidate::Branch {
+            branch,
+            exists: true,
+        })
+        .collect();
+    let self_exe = std::env::current_exe().context("cannot find the ws binary")?;
+    Ok(match picker.choose(&self_exe, true, &candidates)? {
+        Some(Candidate::Branch { branch, .. }) => Some(branch),
+        _ => None,
+    })
 }
 
 fn cmd_status(runner: &Runner, cwd: &Path) -> Result<()> {

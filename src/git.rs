@@ -257,6 +257,16 @@ pub fn set_upstream(runner: &Runner, worktree: &Path, branch: &str) -> Result<()
     ]))
 }
 
+/// `git pull` in a worktree, with no options: whether it merges, rebases or
+/// insists on a fast-forward is the user's `pull.*` configuration.
+pub fn pull_cmd(worktree: &Path) -> Cmd {
+    git(worktree).arg("pull")
+}
+
+pub fn pull(runner: &Runner, worktree: &Path) -> Result<()> {
+    runner.run(&pull_cmd(worktree))
+}
+
 /// Whether the worktree has anything of the user's in it.
 ///
 /// `ws`'s own branch marker does not count: with a single repository the
@@ -355,6 +365,14 @@ detached
         let list = parse_worktree_list(out);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].branch.as_deref(), Some("feature/x"));
+    }
+
+    #[test]
+    fn pull_leaves_the_strategy_to_the_user_config() {
+        assert_eq!(
+            pull_cmd(Path::new("/w/main/api")).display(),
+            "git -C /w/main/api pull"
+        );
     }
 
     #[test]
