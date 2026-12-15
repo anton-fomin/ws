@@ -260,6 +260,56 @@ pub fn run(runner: &Runner, jobs: &[Job], options: Options) -> Result<()> {
     }
 }
 
+/// One command per repository, one after the other, each with the terminal to
+/// itself: colours, pagers, editors and prompts work as they do without `ws`.
+/// A failure does not stop the rest; an interrupt does.
+pub fn in_turn(runner: &Runner, jobs: &[(String, Cmd)]) -> Result<()> {
+    let mut failed: Vec<&str> = Vec::new();
+    for (i, (repo, cmd)) in jobs.iter().enumerate() {
+        if jobs.len() > 1 {
+            let gap = if i > 0 { "\n" } else { "" };
+            eprintln!("{gap}==> {repo}");
+        }
+        if runner.dry_run {
+            runner.run(cmd)?;
+            continue;
+        }
+        if runner.verbose {
+            eprintln!("+ {}", cmd.display());
+        }
+        // `ws` has to outlive an interrupt meant for a pager.
+        signals::install();
+        let status = cmd.build().spawn().and_then(|mut child| {
+            signals::track(child.id());
+            let status = child.wait();
+            signals::untrack(child.id());
+            status
+        });
+        signals::restore();
+        let status = status.map_err(|e| cmd.spawn_error(e))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            match status.signal() {
+                // A pager quit before the end of the output.
+                Some(libc::SIGPIPE) => continue,
+                Some(libc::SIGINT | libc::SIGTERM | libc::SIGHUP) => {
+                    bail!("{repo}: {}", describe(status))
+                }
+                _ => {}
+            }
+        }
+        if !status.success() {
+            failed.push(repo);
+        }
+    }
+    if !failed.is_empty() {
+        bail!("failed in {}", failed.join(", "));
+    }
+    Ok(())
+}
+
 /// `repo` when every job runs the same task, `repo:task` otherwise.
 fn labels(jobs: &[Job]) -> Vec<String> {
     let same_task = jobs.windows(2).all(|w| w[0].task == w[1].task);

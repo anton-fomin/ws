@@ -100,6 +100,17 @@ origin/main          api, web
 origin/shared/thing  api, web
 ```
 
+**`ws git`** is completed by git's own completion, whichever one your shell
+has, asked from inside the first repository of the branch directory: its
+subcommands, options, aliases, branches and changed files. What only the other
+repositories have is not offered. bash needs git's completion loaded or
+bash-completion to load it.
+
+```
+$ ws git checkout <Tab>
+main  feature/JIRA-123  ...
+```
+
 Outside a workspace every one of these lists is empty rather than an error —
 a shell asks on every <kbd>Tab</kbd>, wherever the prompt happens to be.
 

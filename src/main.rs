@@ -34,7 +34,7 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(cli::escape_git(std::env::args_os()));
     let runner = Runner::new(cli.dry_run, cli.verbose);
     let force = cli.mux.map(Backend::from);
     let cwd = std::env::current_dir().context("cannot read the current directory")?;
@@ -101,6 +101,7 @@ fn run() -> Result<()> {
             };
             cmd_run(&runner, &cwd, &targets, branch.as_deref(), logs, &args)
         }
+        Command::Git { args } => cmd_git(&runner, &cwd, &args),
         Command::Status => cmd_status(&runner, &cwd),
         Command::ShellInit { shell } => {
             print!("{}", cli::shell_init(shell));
@@ -159,6 +160,13 @@ fn cmd_complete(runner: &Runner, cwd: &Path, what: cli::CompleteArg, word: &str)
         cli::CompleteArg::Refs => {
             describe(workspace::ref_choices(&ws, runner, word).unwrap_or_default())
         }
+        cli::CompleteArg::GitDir => {
+            if let Ok(entry) = branch_here(&ws, runner, cwd) {
+                if let Some(repo) = entry.repos.first() {
+                    println!("{}", repo.path.display());
+                }
+            }
+        }
         cli::CompleteArg::Tasks => {
             let Ok(entry) = run_branch(&ws, runner, cwd, None) else {
                 return Ok(());
@@ -188,6 +196,31 @@ fn cmd_complete(runner: &Runner, cwd: &Path, what: cli::CompleteArg, word: &str)
         }
     }
     Ok(())
+}
+
+/// `ws git`: the same git command in every repository of the branch directory
+/// you are in. There is no falling back to the default branch: the command may
+/// be anything, `reset --hard` included, so where it runs is never a guess.
+fn cmd_git(runner: &Runner, cwd: &Path, args: &[String]) -> Result<()> {
+    let ws = Workspace::discover(cwd)?;
+    let entry = branch_here(&ws, runner, cwd)?;
+    let jobs: Vec<(String, Cmd)> = entry
+        .repos
+        .iter()
+        .map(|repo| (repo.name.clone(), git::passthrough_cmd(&repo.path, args)))
+        .collect();
+    run::in_turn(runner, &jobs)
+}
+
+/// The branch directory the command was run from.
+fn branch_here(ws: &Workspace, runner: &Runner, cwd: &Path) -> Result<workspace::BranchStatus> {
+    let here = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let mut entry = workspace::list(ws, runner, false)?
+        .into_iter()
+        .find(|e| here.starts_with(&e.dir))
+        .context("not inside a branch directory — `cd` into one first")?;
+    entry.repos.retain(|r| r.path.is_dir());
+    Ok(entry)
 }
 
 /// `ws run`: list the tasks, or run the ones named, side by side.

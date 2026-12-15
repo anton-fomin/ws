@@ -263,6 +263,11 @@ pub fn pull_cmd(worktree: &Path) -> Cmd {
     git(worktree).arg("pull")
 }
 
+/// Any git command in a worktree, the arguments as they were given.
+pub fn passthrough_cmd(worktree: &Path, args: &[String]) -> Cmd {
+    git(worktree).args(args.iter().cloned())
+}
+
 pub fn pull(runner: &Runner, worktree: &Path) -> Result<()> {
     runner.run(&pull_cmd(worktree))
 }

@@ -431,6 +431,80 @@ fn pull_updates_the_branch_directory_you_are_in_or_the_one_named() {
 }
 
 #[test]
+fn git_runs_in_every_repository_of_the_branch_directory() {
+    let tmp = tempdir();
+    let origins = tmp.path().join("origins");
+    fs::create_dir_all(&origins).unwrap();
+    let api = origin_repo(&origins, "api");
+    let web = origin_repo(&origins, "web");
+    let root = tmp.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    write_config(
+        &root,
+        &format!(
+            "repos:\n  - url: \"{}\"\n  - url: \"{}\"\n",
+            api.display(),
+            web.display()
+        ),
+    );
+    ws(&root).args(["switch", "main"]).assert().success();
+    let dir = root.join("main");
+
+    // From inside one repository as much as from the branch directory; the
+    // names go to stderr, leaving stdout to git.
+    for from in [dir.clone(), dir.join("web")] {
+        let out = ws(&from)
+            .args(["git", "rev-parse", "--show-toplevel"])
+            .assert()
+            .success();
+        let out = out.get_output();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("{0}/api\n{0}/web\n", dir.display())
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("==> api") && stderr.contains("==> web"));
+    }
+
+    // Options that `ws` has too are git's behind `git`, and `ws`'s before it.
+    ws(&dir)
+        .args(["git", "tag", "v1", "-m", "two words"])
+        .env("GIT_COMMITTER_NAME", "ws")
+        .env("GIT_COMMITTER_EMAIL", "ws@example.com")
+        .assert()
+        .success();
+    ws(&dir)
+        .args(["--dry-run", "git", "tag", "-d", "v1"])
+        .assert()
+        .success();
+    git(&dir.join("api"), &["rev-parse", "v1"]);
+
+    // A failure in one does not keep the command from the others.
+    git(&dir.join("api"), &["tag", "-d", "v1"]);
+    fails_with(ws(&dir).args(["git", "tag", "-d", "v1"]), "failed in api");
+    let left = ws(&dir).args(["git", "tag"]).assert().success();
+    assert!(left.get_output().stdout.is_empty());
+
+    // Nowhere in particular is not a place to run any git command in.
+    fails_with(
+        ws(&root).args(["git", "status"]),
+        "not inside a branch directory",
+    );
+
+    // Where the shells ask git's own completion.
+    let first = ws(&dir.join("web"))
+        .args(["__complete", "git-dir"])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&first.get_output().stdout),
+        format!("{}/api\n", dir.display())
+    );
+    let none = ws(&root).args(["__complete", "git-dir"]).assert().success();
+    assert!(none.get_output().stdout.is_empty());
+}
+
+#[test]
 fn pull_refuses_uncommitted_changes_before_pulling_anything() {
     let tmp = tempdir();
     let origins = tmp.path().join("origins");
@@ -1017,6 +1091,7 @@ fn completion_scripts_are_emitted_for_every_supported_shell() {
         .find(r#"if [ "$funcstack[1]" = "_ws" ]; then"#)
         .expect("clap's zsh script dispatches at its end");
     for helper in [
+        "_ws_git() {",
         "_ws_worktrees() {",
         "_ws_branches() {",
         "_ws_refs() {",
@@ -1029,6 +1104,11 @@ fn completion_scripts_are_emitted_for_every_supported_shell() {
         assert!(at < dispatch, "zsh: {helper} comes after the dispatch");
     }
     assert!(bash.contains("_ws_candidates tasks "));
+    // `ws git` is completed by git's own completion, not by clap's.
+    assert!(
+        zsh.contains("\n(git)\n_ws_git && ret=0\n;;\n"),
+        "zsh: {zsh}"
+    );
 
     let fish = ws(&root).args(["completions", "fish"]).assert().success();
     let fish = String::from_utf8(fish.get_output().stdout.clone()).unwrap();
@@ -1036,6 +1116,7 @@ fn completion_scripts_are_emitted_for_every_supported_shell() {
     assert_eq!(fish.matches("ws __complete tasks").count(), 1);
     assert_eq!(fish.matches("ws __complete branches").count(), 1);
     assert_eq!(fish.matches("ws __complete refs").count(), 1);
+    assert_eq!(fish.matches("using_subcommand git\"").count(), 1);
     ws(&root)
         .args(["completions", "nushell"])
         .assert()

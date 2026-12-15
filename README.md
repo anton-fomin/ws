@@ -37,6 +37,8 @@ acme/
 - **Tasks across repos.** Define `dev` in a Taskfile, justfile or `package.json`,
   then run `ws run dev` to start it in every repo that declares it, in parallel,
   with combined, repo-prefixed terminal output.
+- **Git across repos.** `ws git status` runs any git command in every repo of the
+  branch, with your shell's own git completion.
 - **Logs your agent can read.** Enable `logs.enabled: true` to save all
   `ws run` task output to files, or use `ws run dev --logs` for one run.
 - **Local files, without the copying ritual.** Keep `.env`, `.npmrc` and other

@@ -41,7 +41,7 @@ New herdr workspaces in the default tabs layout use labels like `1 · ws`, `2 ·
 
 `ws rm <branch>` deletes worktrees, logs and the session; `--force` discards uncommitted work. Both are the user's call — ask first.
 
-`ws pull` runs `git pull` in every repo of the branch directory you stand in (`ws pull <branch>` for another, `--all` for every one); it refuses while any of them has uncommitted changes. `ws fetch` fetches every repository. `git fetch` in one worktree updates that repo's bare clone, so every branch directory sees it.
+`ws pull` runs `git pull` in every repo of the branch directory you stand in (`ws pull <branch>` for another, `--all` for every one); it refuses while any of them has uncommitted changes. `ws git <args>` runs any git command in every repo of the branch directory you stand in (`ws git status --short`, `ws git diff`), one after the other; it is as destructive as the command you give it. `ws fetch` fetches every repository. `git fetch` in one worktree updates that repo's bare clone, so every branch directory sees it.
 
 ## Running things
 

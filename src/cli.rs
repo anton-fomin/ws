@@ -2,6 +2,7 @@
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
+use std::ffi::OsString;
 
 use crate::config::Backend;
 
@@ -29,6 +30,26 @@ pub struct Cli {
 
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+/// The command line with a `--` behind `ws git`, so that clap leaves all that
+/// follows alone: `ws git -v` is git's `-v`, where the global option of the
+/// same name would otherwise win.
+pub fn escape_git(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = args.into_iter().collect();
+    let mut at = 1;
+    while let Some(arg) = args.get(at).map(|a| a.to_string_lossy()) {
+        if arg == "git" {
+            args.insert(at + 1, "--".into());
+            break;
+        }
+        if !arg.starts_with('-') {
+            break;
+        }
+        // The one global option whose value may be a word of its own.
+        at += if arg == "--mux" { 2 } else { 1 };
+    }
+    args
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -161,6 +182,19 @@ pub enum Command {
         args: Vec<String>,
     },
 
+    /// Run a git command in every repository of the branch directory.
+    #[command(disable_help_flag = true)]
+    Git {
+        /// Passed on to git untouched, options included.
+        #[arg(
+            required = true,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<String>,
+    },
+
     /// Show the workspace and branch for the current directory.
     Status,
 
@@ -198,6 +232,9 @@ pub enum CompleteArg {
     Refs,
     /// What `ws run` takes: task names, or `@repo:task` once `@` is typed.
     Tasks,
+    /// Not candidates but a path: the first repository's worktree in this
+    /// branch directory, where git's own completion answers for `ws git`.
+    GitDir,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -238,7 +275,20 @@ pub fn completions(shell: ShellArg, out: &mut dyn std::io::Write) {
     match shell {
         ShellArg::Bash => script.push_str(&bash_addendum(&command)),
         ShellArg::Zsh => script = zsh_addendum(script),
-        ShellArg::Fish => script.push_str(FISH_BRANCHES),
+        ShellArg::Fish => {
+            // Past `ws git` every option is git's, so `ws`'s own go. One
+            // statement may span lines: the values of `--mux` do.
+            const STATEMENT: &str = "\ncomplete -c ws ";
+            script = script
+                .split(STATEMENT)
+                .filter(|s| !s.starts_with("-n \"__fish_ws_using_subcommand git\""))
+                .collect::<Vec<_>>()
+                .join(STATEMENT);
+            if !script.ends_with('\n') {
+                script.push('\n');
+            }
+            script.push_str(FISH_BRANCHES);
+        }
     }
     let _ = out.write_all(script.as_bytes());
 }
@@ -258,6 +308,7 @@ const RUN_ARG: &[&str] = &["run", "r"];
 /// to ask `ws` instead; `ws switch` has an optional branch, written
 /// `::branch -- ...`, and is left alone.
 fn zsh_addendum(script: String) -> String {
+    let script = zsh_git_arm(script);
     let hooked: Vec<String> = script
         .lines()
         .map(|line| {
@@ -296,6 +347,22 @@ fn zsh_addendum(script: String) -> String {
     };
     format!(
         r#"{head}
+_ws_git() {{
+    # git's own completion, asked from inside the first repository. `words` is
+    # the git command line by now. -q keeps the chpwd hooks out of it.
+    setopt localoptions noautopushd
+    local dir here="$PWD" old="$OLDPWD" ret=1
+    dir="$(command ws __complete git-dir 2>/dev/null)"
+    [[ -n "$dir" ]] && builtin cd -q -- "$dir" 2>/dev/null
+    {{
+        _normal && ret=0
+    }} always {{
+        builtin cd -q -- "$here"
+        OLDPWD="$old"
+    }}
+    return ret
+}}
+
 _ws_worktrees() {{
     _ws_candidates worktrees worktree
 }}
@@ -338,6 +405,20 @@ _ws_candidates() {{
     )
 }
 
+/// Replace what clap generated for `ws git` with a call to `_ws_git`: its
+/// `_arguments` would complete `ws`'s own options where git's belong.
+fn zsh_git_arm(script: String) -> String {
+    const ARM: &str = "\n(git)\n";
+    const END: &str = "\n;;\n";
+    let Some(start) = script.find(ARM).map(|at| at + ARM.len()) else {
+        return script;
+    };
+    let Some(end) = script[start..].find(END).map(|at| start + at) else {
+        return script;
+    };
+    format!("{}_ws_git && ret=0{}", &script[..start], &script[end..])
+}
+
 /// How clap's zsh script spells the optional branch of `ws pull`, told apart
 /// from that of `ws switch` by its help text.
 const ZSH_PULL_BRANCH: &str = "'::branch -- Branch to pull";
@@ -359,6 +440,21 @@ complete -c ws -n "__fish_ws_using_subcommand run" -f \
     -a "(ws __complete tasks (commandline --current-token))"
 complete -c ws -n "__fish_ws_using_subcommand run" -s b -l branch -r -f \
     -a "(ws __complete worktrees)"
+
+# git's own completion, asked about the first repository.
+function __fish_ws_git
+    set -l words (commandline -opc)
+    set -l at (contains -i -- git $words)
+    or return
+    set -e words[1..$at]
+    set -l dir (command ws __complete git-dir 2>/dev/null)
+    set -l line git
+    test -n "$dir"
+    and set -a line -C (string escape -- $dir)
+    set -a line (string escape -- $words)
+    complete -C "$line "(commandline -ct)
+end
+complete -c ws -n "__fish_ws_using_subcommand git" -f -a "(__fish_ws_git)"
 "#;
 
 /// What bash cannot do by itself, bolted onto the generated script.
@@ -462,7 +558,59 @@ _ws_candidates() {{
     done < <(command ws __complete "$what" "$word" 2>/dev/null)
 }}
 
+# `ws git`: the line is rewritten to the git command it stands for and handed
+# to whatever completes `git`, from inside the first repository.
+_ws_git() {{
+    local at=1 i line="$COMP_LINE" spec function loader option dir here="$PWD" old="$OLDPWD"
+    while [[ "${{COMP_WORDS[at]}}" != git ]]; do
+        (( at++ ))
+    done
+    for (( i = 0; i < at; i++ )); do
+        line="${{line#*"${{COMP_WORDS[i]}}"}}"
+    done
+    line="git${{line#*git}}"
+
+    # bash-completion loads git's completion on the first <Tab> that needs it.
+    if ! complete -p git &> /dev/null; then
+        for loader in _comp_load _completion_loader; do
+            declare -F "$loader" > /dev/null || continue
+            "$loader" git &> /dev/null
+            break
+        done
+    fi
+    spec="$(complete -p git 2> /dev/null)"
+    [[ "$spec" == *" -F "* ]] || return 0
+    function="${{spec#* -F }}"
+    function="${{function%% *}}"
+    # git's decides about spaces and order itself.
+    compopt +o nosort 2> /dev/null
+    for option in nospace filenames nosort noquote; do
+        [[ "$spec" == *" -o $option "* ]] && compopt -o "$option" 2> /dev/null
+    done
+
+    local COMP_POINT=$(( COMP_POINT - ${{#COMP_LINE}} + ${{#line}} ))
+    local COMP_LINE="$line" COMP_CWORD=$(( COMP_CWORD - at ))
+    local words=("${{COMP_WORDS[@]:at}}")
+    local COMP_WORDS=("${{words[@]}}")
+    unset words
+
+    dir="$(command ws __complete git-dir 2> /dev/null)"
+    if [[ -n "$dir" && "$dir" != "$here" ]] && builtin cd -- "$dir" &> /dev/null; then
+        # bash would fall back to the files here, which are not the repository's.
+        compopt +o default +o bashdefault 2> /dev/null
+    fi
+    "$function" git "${{COMP_WORDS[COMP_CWORD]}}" "${{COMP_WORDS[COMP_CWORD - 1]}}"
+    builtin cd -- "$here" &> /dev/null
+    OLDPWD="$old"
+}}
+
 _ws_prefer_commands() {{
+    if [[ "$(_ws_context)" == git ]]; then
+        COMPREPLY=()
+        _ws_git
+        return 0
+    fi
+
     _ws "$@"
 
     local cur="${{COMP_WORDS[COMP_CWORD]}}"
@@ -683,5 +831,49 @@ function ws
 end
 "#
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_args(line: &[&str]) -> (Cli, Vec<String>) {
+        let line = line.iter().map(OsString::from);
+        let mut cli = Cli::try_parse_from(escape_git(line)).unwrap();
+        match cli.command.take() {
+            Some(Command::Git { args }) => (cli, args),
+            other => panic!("not `ws git`: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn everything_after_git_is_gits() {
+        for args in [
+            &["-v"][..],
+            &["--help"],
+            &["--version"],
+            &["-c", "a.b=c", "commit", "--dry-run", "-v"],
+            &["log", "--", "git"],
+            &["--", "x"],
+        ] {
+            let line = [&["ws", "git"], args].concat();
+            let (cli, passed) = git_args(&line);
+            assert_eq!(passed, args);
+            assert!(!cli.dry_run && !cli.verbose);
+        }
+    }
+
+    #[test]
+    fn options_before_git_are_ws_own() {
+        let (cli, passed) = git_args(&["ws", "--mux", "none", "--dry-run", "git", "fetch"]);
+        assert!(cli.dry_run);
+        assert_eq!(passed, ["fetch"]);
+    }
+
+    #[test]
+    fn only_the_subcommand_is_escaped() {
+        let line = ["ws", "switch", "git"].map(OsString::from);
+        assert_eq!(escape_git(line.clone()), line);
     }
 }

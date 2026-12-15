@@ -13,6 +13,7 @@
 | `ws pull [branch] [--all]` | `git pull` in every worktree of the branch directory you are in, the one named, or all of them; refuses if any has uncommitted changes |
 | `ws run <task>` | run a task in every repo that has it, side by side (alias `r`) |
 | `ws run @repo:task` | …in that one repo only; `ws run` alone lists the tasks |
+| `ws git <args>` | run a git command in every repo of the branch directory you are in, one after the other |
 | `ws status` | where am I |
 | `ws shell-init <shell>` | shell wrapper so `ws switch` also `cd`s |
 | `ws completions <shell>` | completion script for bash, zsh or fish |
@@ -36,6 +37,24 @@ ws pull                     # the branch directory you are in
 ws pull feature/x           # that branch, from anywhere in the workspace
 ws pull --all               # every branch directory
 ```
+
+`ws git` hands everything after it to git as it is, in each repository of the
+branch directory you are in, in the order of `ws.yaml`:
+
+```sh
+ws git status --short
+ws git log -3 --oneline
+ws git commit -am "Rename the endpoint"
+ws --dry-run git push       # what would run, and where
+```
+
+Options behind `git` are git's, even those `ws` has too: `ws git -v` is
+`git -v`, while `ws -v git …` echoes the commands. Each command has the
+terminal to itself, so colours, pagers and editors work as usual, and runs at
+the root of its worktree, so paths are relative to that. The repositories are
+named on stderr, which leaves stdout to git. A command that fails does not stop
+the others but fails `ws git`; <kbd>Ctrl-C</kbd> stops the lot. Outside a
+branch directory it is an error rather than a guess at which one you meant.
 
 `ws switch --from <ref>` says where a branch that does not exist yet starts,
 overriding the configured `base_branch` for that one call:
